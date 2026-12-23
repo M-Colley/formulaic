@@ -231,6 +231,18 @@ class TestLinearConstraintParser:
         "a + b, c + d": ([[1, 1, 0, 0], [0, 0, 1, 1]], [0, 0]),
         "a + b, c + d = 10": ([[1, 1, 0, 0], [0, 0, 1, 1]], [0, 10]),
         "a + b = 5, c + d = 10": ([[1, 1, 0, 0], [0, 0, 1, 1]], [5, 10]),
+        "a = -0.7": ([[1, 0, 0, 0]], [-0.7]),
+        "a = - 0.7": ([[1, 0, 0, 0]], [-0.7]),
+        "a = +0.7": ([[1, 0, 0, 0]], [0.7]),
+        "a = -b + c": ([[1, 1, -1, 0]], [0]),
+        "a = 1, -b = 2": ([[1, 0, 0, 0], [0, -1, 0, 0]], [1, 2]),
+        "a + -b": ([[1, -1, 0, 0]], [0]),
+        "a - -b": ([[1, 1, 0, 0]], [0]),
+        "a = 2 * -b + c": ([[1, 2, -1, 0]], [0]),
+        "a / -2 - b": ([[-0.5, -1, 0, 0]], [0]),
+        "a = 1e3": ([[1, 0, 0, 0]], [1000]),
+        "a = -1.5E-3": ([[1, 0, 0, 0]], [-0.0015]),
+        "2e+1 * a - .5e1 * b": ([[20, -5, 0, 0]], [0]),
     }
 
     @pytest.mark.parametrize("spec,expected", TEST_CASES.items())
@@ -238,6 +250,17 @@ class TestLinearConstraintParser:
         matrix, values = LinearConstraintParser(self.COLUMNS).get_matrix(spec)
         assert numpy.allclose(matrix, expected[0])
         assert numpy.allclose(values, expected[1])
+
+    def test_scientific_notation_variable_names(self):
+        parser = LinearConstraintParser(["1e3", "x"])
+        assert parser.get_matrix("1e3 = 1e-3")[0].tolist() == [[1, 0]]
+        with pytest.raises(KeyError):
+            parser.get_matrix("`1e4` = 0")
+
+    def test_unknown_operator(self):
+        for spec in ("a =* b", "a =*- b", "a ** b"):
+            with pytest.raises(FormulaSyntaxError, match="Unknown operator"):
+                LinearConstraintParser(self.COLUMNS).get_matrix(spec)
 
     def test_empty(self):
         matrix, values = LinearConstraintParser(self.COLUMNS).get_matrix("")

@@ -3,7 +3,8 @@ from __future__ import annotations
 import ast
 import functools
 import itertools
-from collections.abc import Iterable, Mapping, Sequence
+import re
+from collections.abc import Generator, Iterable, Mapping, Sequence
 from numbers import Number
 from typing import (
     Any,
@@ -25,6 +26,9 @@ from formulaic.parser.types import (
     Token,
 )
 from formulaic.parser.utils import exc_for_token
+
+# The tokenizer reads "1e3" as a name, and "1e-3" as "1e", "-" and "3".
+SCIENTIFIC_NOTATION = re.compile(r"(\d+\.?\d*|\.\d+)[eE][+-]?\d+(?![\w.])")
 
 LinearConstraintSpec = Union[
     str,
@@ -220,7 +224,25 @@ class LinearConstraintParser:
         Args:
             formula: The constraint formula to tokenize.
         """
-        return [ConstraintToken.for_token(token) for token in tokenize(formula)]
+        tokens = []
+        number_end = 0
+        for token in tokenize(formula):
+            start = cast(int, token.source_start)
+            if start < number_end:
+                continue
+            if token.kind is Token.Kind.NAME and token.token not in self.variable_names:
+                number = SCIENTIFIC_NOTATION.match(formula, start)
+                if number:
+                    number_end = number.end()
+                    token = Token(
+                        number.group(),
+                        kind=Token.Kind.VALUE,
+                        source=formula,
+                        source_start=start,
+                        source_end=number_end - 1,
+                    )
+            tokens.append(ConstraintToken.for_token(token))
+        return tokens
 
     def get_ast(self, formula: str) -> Optional[ASTNode]:
         """
@@ -376,6 +398,36 @@ class ConstraintOperatorResolver(OperatorResolver):  # pylint: disable=unnecessa
     These operators describe a regular algebra rather than a Wikinson formula
     one.
     """
+
+    # Signs that directly follow another operator, as in "x = 2 * -z". They bind
+    # more tightly than any infix operator.
+    SIGN_OPERATORS = {
+        sign: Operator(
+            sign,
+            arity=1,
+            precedence=300,
+            associativity="right",
+            fixity="prefix",
+            to_terms=to_terms,
+        )
+        for sign, to_terms in {
+            "+": lambda terms: terms,
+            "-": lambda terms: {-term for term in terms},
+        }.items()
+    }
+
+    def resolve(
+        self, token: Token
+    ) -> Generator[tuple[Token, Iterable[Operator]], None, None]:
+        # The tokenizer joins adjacent operators into one token (e.g. "=-").
+        symbol = token.token.rstrip("+-") or token.token[0]
+        signs = token.token[len(symbol) :]
+        if token.token in self.operator_table or symbol not in self.operator_table:
+            yield from super().resolve(token)
+            return
+        yield self._resolve(token, symbol)
+        for sign in signs:
+            yield token, [self.SIGN_OPERATORS[sign]]
 
     @property
     def operators(self) -> list[Operator]:
